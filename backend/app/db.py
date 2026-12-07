@@ -11,8 +11,10 @@ def data_dir() -> Path:
 
 def connect() -> sqlite3.Connection:
     data_dir().mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(data_dir() / "leasepin.db")
+    con = sqlite3.connect(data_dir() / "leasepin.db", timeout=10)
     con.row_factory = sqlite3.Row
+    # 写者撞写者时等锁而不是立刻抛 database is locked，供双线程同窗对撞串行化
+    con.execute("PRAGMA busy_timeout=10000")
     return con
 
 

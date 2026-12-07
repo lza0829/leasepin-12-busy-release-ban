@@ -33,6 +33,10 @@ def 初始化库() -> None:
     data_dir().mkdir(parents=True, exist_ok=True)
     con = connect()
     con.executescript(DDL)
+    # 忙点释放拒：忙释证表随库拉起
+    from app.modules.忙点释放拒 import busy_rel_gate
+
+    busy_rel_gate.建表(con)
     if not con.execute("SELECT 1 FROM 元 WHERE 键='序号'").fetchone():
         con.execute("INSERT INTO 元(键,值) VALUES('序号','0')")
     if not con.execute("SELECT 1 FROM 元 WHERE 键='砍半脏'").fetchone():
@@ -54,3 +58,5 @@ def 初始化库() -> None:
         )
     con.commit()
     con.close()
+    # 半截残在拉起时清扫收口，残证只删不放行，禁止假释
+    busy_rel_gate.清扫半写()

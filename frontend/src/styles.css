@@ -105,8 +105,24 @@ body {
   border-radius: 10px;
   padding: 0.65rem 0.75rem;
 }
+button.stat {
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+button.stat:hover { border-color: var(--teal-dim); background: #16201f; }
 .stat b { display: block; font-size: 1.25rem; color: var(--teal); }
 .stat span { color: var(--mute); font-size: 0.78rem; }
+
+h3.sub {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.95rem;
+  color: var(--sand);
+  font-weight: 600;
+}
+.warn-text { color: var(--danger); font-weight: 600; }
+.ok-text { color: var(--ok); font-weight: 600; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.8rem; }
 button.act {

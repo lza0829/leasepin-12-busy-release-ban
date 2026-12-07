@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from app.db import connect, rows
+from app.modules.忙点释放拒 import busy_rel_gate
 
 
 def _next(con, prefix: str) -> str:
@@ -24,10 +25,24 @@ def 址况览() -> dict:
         "笺答": con.execute("SELECT COUNT(*) c FROM 发现笺 WHERE 态='答'").fetchone()["c"],
         "牒活": con.execute("SELECT COUNT(*) c FROM 租牒本 WHERE 态='活'").fetchone()["c"],
         "续成": con.execute("SELECT COUNT(*) c FROM 续命轨 WHERE 结果文='续成'").fetchone()["c"],
+        "阱开": con.execute("SELECT COUNT(*) c FROM 争址阱 WHERE 态='开'").fetchone()["c"],
         "阱收": con.execute("SELECT COUNT(*) c FROM 争址阱 WHERE 态='收'").fetchone()["c"],
         "机在": con.execute("SELECT COUNT(*) c FROM 主机谱 WHERE 在线='是'").fetchone()["c"],
+        "忙释拒": con.execute(
+            "SELECT COUNT(*) c FROM 续命轨 WHERE 结果文='忙释拒'"
+        ).fetchone()["c"],
         "砍半脏": con.execute("SELECT 值 FROM 元 WHERE 键='砍半脏'").fetchone()["值"] == "1",
     }
+    busy_rel_gate.建表(con)
+    g["忙释证"] = con.execute(
+        "SELECT COUNT(*) c FROM 忙释证 WHERE 态='全'"
+    ).fetchone()["c"]
+    g["忙释残"] = con.execute(
+        "SELECT COUNT(*) c FROM 忙释证 WHERE 态='半截' OR 阱号 IS NULL OR 牒号 IS NULL"
+    ).fetchone()["c"]
+    g["释成"] = con.execute(
+        "SELECT COUNT(*) c FROM 续命轨 WHERE 结果文='释成'"
+    ).fetchone()["c"]
     con.close()
     return g
 
@@ -40,6 +55,7 @@ def 列表(名: str) -> list[dict]:
         "续命轨": "续命轨",
         "争址阱": "争址阱",
         "主机谱": "主机谱",
+        "忙释证": "忙释证",
     }.get(名)
     if not table:
         return []
@@ -53,19 +69,23 @@ def 址核位() -> dict:
     g = 址况览()
     半截 = g["砍半脏"]
     齐 = (not 半截) and g["段开"] > 0 and g["牒活"] > 0 and g["机在"] > 0
-    return {
+    base = {
         "核对位": "通过" if 齐 else "未齐",
         "段开": g["段开"],
         "牒活": g["牒活"],
         "机在": g["机在"],
         "砍半脏": 半截,
     }
+    # 补钉列：阱号、忙释证有无、阱态、牒态同屏
+    return {**base, **busy_rel_gate.址核位补钉({})}
 
 
 def 址面卸净() -> dict:
     con = connect()
     for t in ("网段匣", "发现笺", "租牒本", "续命轨", "争址阱", "主机谱"):
         con.execute(f"DELETE FROM {t}")
+    busy_rel_gate.建表(con)
+    con.execute("DELETE FROM 忙释证")
     con.execute("UPDATE 元 SET 值='0' WHERE 键='砍半脏'")
     con.execute("UPDATE 元 SET 值='0' WHERE 键='序号'")
     con.execute("UPDATE 元 SET 值='10' WHERE 键='下一址'")
@@ -166,27 +186,21 @@ def 延牒加代() -> dict:
     return {"ok": True, "轨号": 轨号, "牒号": lease["牒号"], "租约世代": gen}
 
 
-def 收牒还址() -> dict:
-    con = connect()
-    lease = con.execute("SELECT * FROM 租牒本 WHERE 态='活' ORDER BY 牒号 DESC LIMIT 1").fetchone()
-    if not lease:
-        con.close()
-        return {"ok": False, "错码": "无活牒"}
-    con.execute("UPDATE 租牒本 SET 态='释' WHERE 牒号=?", (lease["牒号"],))
-    con.execute("UPDATE 主机谱 SET 在线='否' WHERE 主机指纹=?", (lease["主机指纹"],))
-    轨号 = _next(con, "轨")
-    con.execute(
-        "INSERT INTO 续命轨(轨号,牒号,动作,结果文) VALUES(?,?,?,?)",
-        (轨号, lease["牒号"], "释", "释成"),
-    )
-    con.commit()
-    con.close()
-    return {"ok": True, "轨号": 轨号, "牒号": lease["牒号"]}
+def 收牒还址(牒号: str | None = None) -> dict:
+    # 忙点闩：争址阱开态驱动拒释，唯一一条线；失败闭、证同刻落
+    return busy_rel_gate.忙点释放(牒号)
 
 
-def 记入争址阱() -> dict:
+def 记入争址阱(牒号: str | None = None) -> dict:
     con = connect()
-    lease = con.execute("SELECT * FROM 租牒本 WHERE 态='活' ORDER BY 牒号 DESC LIMIT 1").fetchone()
+    if 牒号:
+        lease = con.execute(
+            "SELECT * FROM 租牒本 WHERE 牒号=? AND 态='活'", (牒号,)
+        ).fetchone()
+    else:
+        lease = con.execute(
+            "SELECT * FROM 租牒本 WHERE 态='活' ORDER BY 牒号 DESC LIMIT 1"
+        ).fetchone()
     if not lease:
         con.close()
         return {"ok": False, "错码": "无活牒"}
@@ -197,7 +211,7 @@ def 记入争址阱() -> dict:
     )
     con.commit()
     con.close()
-    return {"ok": True, "阱号": 阱号}
+    return {"ok": True, "阱号": 阱号, "牒号": lease["牒号"]}
 
 
 def 合阱收址() -> dict:
@@ -206,11 +220,41 @@ def 合阱收址() -> dict:
     if not w:
         con.close()
         return {"ok": False, "错码": "无开阱"}
-    con.execute("UPDATE 争址阱 SET 态='收' WHERE 阱号=?", (w["阱号"],))
-    con.execute("UPDATE 租牒本 SET 态='夺' WHERE 地址=? AND 态='活'", (w["地址"],))
-    con.commit()
+    try:
+        # 与忙点释放同写锁串行化：同窗对撞时后到者等锁，二者不拧花
+        con.execute("BEGIN IMMEDIATE")
+        w = con.execute(
+            "SELECT * FROM 争址阱 WHERE 态='开' ORDER BY 阱号 LIMIT 1"
+        ).fetchone()
+        if not w:
+            con.execute("ROLLBACK")
+            con.close()
+            return {"ok": False, "错码": "无开阱"}
+        con.execute("UPDATE 争址阱 SET 态='收' WHERE 阱号=?", (w["阱号"],))
+        con.execute("UPDATE 租牒本 SET 态='夺' WHERE 地址=? AND 态='活'", (w["地址"],))
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        con.close()
+        raise
     con.close()
     return {"ok": True, "阱号": w["阱号"]}
+
+
+def 读忙释证(阱号: str | None = None) -> list[dict]:
+    return busy_rel_gate.读忙释证(阱号)
+
+
+def 忙释证半截写(牒号: str | None = None) -> dict:
+    return busy_rel_gate.留半写(牒号)
+
+
+def 忙释残清扫() -> dict:
+    return busy_rel_gate.清扫半写()
+
+
+def 导出阱链() -> list[dict]:
+    return busy_rel_gate.导出阱链()
 
 
 def 发址砍半票() -> dict:
